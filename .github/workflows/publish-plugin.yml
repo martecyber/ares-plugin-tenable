@@ -1,0 +1,75 @@
+# Copied from ares-plugins/_publish-template/publish-plugin.yml.template (ares-asm monorepo),
+# with one deliberate change from the template: runs-on switched from self-hosted to
+# ubuntu-latest — this repo's self-hosted runner is reserved for unit tests / SonarQube, not
+# marketplace publishing, and a plain Maven build + boto3 upload has no reason to need it.
+#
+# Builds the JAR, then runs publish_plugin.py to read-modify-write ONLY this plugin's own
+# plugins/<id>/ subtree (index.json + the new JAR) — never the shared root /index.json catalog,
+# which the credential below is deliberately not scoped to touch (see scoped-user-policy.json.template
+# and ares-plugins/PUBLISHING.md's "Accepting a third-party plugin" section in ares-asm). Rebuilding
+# the catalog so this version actually shows up in Browse is the repository owner's own separate
+# step (rebuild_catalog.py) — not part of this workflow.
+# Fires on a version tag push (v1.2.3) so this repo's own git history is the publish log;
+# plugin.json's own `version` must match the tag (checked below) so the two can never drift.
+
+name: Publish plugin
+
+on:
+  push:
+    tags:
+      - "v*"
+  # release.yml pushes its version-bump tag using the default GITHUB_TOKEN, and GitHub Actions
+  # deliberately does not let a GITHUB_TOKEN-authored push trigger other workflows (anti-recursion
+  # guard) — so the `push: tags:` trigger above only ever fires for a third-party contributor's own
+  # manual `git push --tags` (see PUBLISHING.md's "Accepting a third-party plugin"), never for our
+  # own release.yml. release.yml works around this by explicitly calling `gh workflow run
+  # publish-plugin.yml --ref <tag>` right after its own tag push, which needs this trigger to exist.
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      # This plugin's own scoped credential (arn:...:bucket/plugins/<this-plugin-id>/* only) —
+      # never the repository owner's admin one. See scoped-user-policy.json.template.
+      ARES_REPO_BUCKET: ${{ secrets.ARES_REPO_BUCKET }}
+      ARES_REPO_ENDPOINT_URL: ${{ secrets.ARES_REPO_ENDPOINT_URL }}
+      ARES_REPO_REGION: ${{ secrets.ARES_REPO_REGION }}
+      ARES_REPO_PUBLIC_BASE_URL: ${{ secrets.ARES_REPO_PUBLIC_BASE_URL }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.ARES_REPO_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.ARES_REPO_SECRET_ACCESS_KEY }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'zulu'
+          server-id: github
+
+      - name: Verify plugin.json version matches the tag
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          JSON_VERSION="$(python3 -c 'import json,sys; print(json.load(open("src/main/resources/plugin.json"))["version"])')"
+          if [ "$TAG_VERSION" != "$JSON_VERSION" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match plugin.json's version ($JSON_VERSION)" >&2
+            exit 1
+          fi
+
+      # Same provided-scope compile against ares-sdk's (and, for the plugins that need it,
+      # ares-core's) own published artifact this plugin's pom.xml already resolves from GitHub
+      # Packages for CI. GITHUB_TOKEN is only needed for that resolution, not for anything
+      # publish_plugin.py itself does.
+      - name: Build
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: mvn -B -ntp package -DskipTests
+
+      - name: Install publish dependencies
+        run: pip install boto3
+
+      - name: Publish
+        run: |
+          JAR="$(ls target/*.jar | grep -v sources | grep -v javadoc)"
+          python3 publish_plugin.py --jar "$JAR" --plugin-json src/main/resources/plugin.json
