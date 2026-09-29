@@ -58,7 +58,12 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.ver.outputs.version }}"
-          sed -i -E "s#<version>[^<]+</version>#<version>${VERSION}</version>#" pom.xml
+          # Range-limited to the FIRST <version> match in the whole file (the project's own,
+          # always the first one) — a plain unanchored s#...# would also clobber every
+          # dependency/plugin's own <version> sub-element (e.g. spring-boot-dependencies'
+          # <version>${spring-boot.version}</version>), which happened for real on ares-plugin-ffuf's
+          # first release (2026-09-29) and broke its build entirely.
+          sed -i -E '0,/<version>[^<]+<\/version>/s/<version>[^<]+<\/version>/<version>'"${VERSION}"'<\/version>/' pom.xml
           python3 - "$VERSION" <<'EOF'
           import json, sys
           path = "src/main/resources/plugin.json"
