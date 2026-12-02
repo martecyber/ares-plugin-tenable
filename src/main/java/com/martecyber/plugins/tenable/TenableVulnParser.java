@@ -9,6 +9,7 @@ import com.martecyber.ares.imports.AssetMetadataKeys;
 import com.martecyber.ares.imports.ParseResult;
 import com.martecyber.ares.imports.ParsedAsset;
 import com.martecyber.ares.imports.ParsedDetection;
+import com.martecyber.ares.imports.parsers.ScannerParserUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,7 +30,8 @@ import java.util.Map;
  *   plugin.id       → int → sourceTemplateId
  *   plugin.name     → string → detection title
  *   severity        → "critical"|"high"|"medium"|"low"|"info"
- *   state           → "open"|"reopened"|"fixed" (we already filter to open/reopened at export time)
+ *   state           → "open"|"reopened"|"fixed"
+ *   severity_modification_type → "accepted" when an accept rule covers the finding
  *   plugin.cvss3_base_score / plugin.cvss_base_score → raw CVSS data stored in rawData
  */
 public class TenableVulnParser {
@@ -74,17 +76,35 @@ public class TenableVulnParser {
         String assetIdentifier = resolveAssetIdentifier(assetNode);
 
         // Also add the asset to ParseResult so resolveOrCreate creates it if needed
-        // Skip asset creation for fixed vulns — if the asset doesn't exist yet, no need to create it
-        if (!"fixed".equals(state)) addAssetFromVuln(vuln, result);
+        // Fixed records need their assets too: without them the detection can't be resolved and a
+        // second, asset-less one would be created while the original stays open.
+        addAssetFromVuln(vuln, result);
 
         String rawData = buildRawData(vuln);
         String description = plugin.path("synopsis").asText(null);
 
+        if (!"fixed".equals(state)
+                && "accepted".equalsIgnoreCase(vuln.path("severity_modification_type").asText())) {
+            state = "accepted";
+        }
+
         ParsedDetection detection = new ParsedDetection(
             pluginName, severity, description, assetIdentifier, pluginId, rawData, state
         );
+        applyPort(vuln.path("port"), assetIdentifier, detection);
+        detection.setLastSeen(ScannerParserUtils.parseTimestamp(vuln.path("last_found").asText(null)));
         applyCvss(plugin, detection);
         result.addDetection(detection);
+    }
+
+    /** The same plugin can fire on several ports of one host, each with its own state, so a
+     *  finding on a port is its own detection. port=0 means no network port. */
+    private void applyPort(JsonNode portNode, String hostId, ParsedDetection detection) {
+        int port = portNode.path("port").asInt(0);
+        if (hostId == null || port <= 0) return;
+        String protocol = portNode.path("protocol").asText("tcp").toLowerCase();
+        String ip = hostId.substring("host-".length());
+        detection.detectedOnService(ip + ":" + port + "/" + protocol, port, protocol);
     }
 
     /**
