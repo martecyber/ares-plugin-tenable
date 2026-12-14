@@ -37,6 +37,18 @@ class TenableVulnParserTest {
     }
 
     @Test
+    void descriptionIsThePluginDescriptionFollowedByItsSolution() throws Exception {
+        String json = """
+            [{"asset":{"ipv4":"10.0.0.1"},"plugin":{"id":1,"name":"P","synopsis":"short","description":"Full text.","solution":"Upgrade."},
+              "port":{"port":0},"severity":"low","state":"OPEN"},
+             {"asset":{"ipv4":"10.0.0.1"},"plugin":{"id":2,"name":"Q","synopsis":"only synopsis"},
+              "port":{"port":0},"severity":"low","state":"OPEN"}]""";
+        var detections = parse(json).getDetections();
+        assertEquals("Full text.\n\nSolution: Upgrade.", detections.get(0).getDescription());
+        assertEquals("only synopsis", detections.get(1).getDescription());
+    }
+
+    @Test
     void aHostWithOnlyFixedFindingsStillResolves() throws Exception {
         var result = parse("[" + vuln(443, "FIXED", "NONE") + "]");
 

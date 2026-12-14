@@ -81,7 +81,7 @@ public class TenableVulnParser {
         addAssetFromVuln(vuln, result);
 
         String rawData = buildRawData(vuln);
-        String description = plugin.path("synopsis").asText(null);
+        String description = describe(plugin);
 
         if (!"fixed".equals(state)
                 && "accepted".equalsIgnoreCase(vuln.path("severity_modification_type").asText())) {
@@ -95,6 +95,21 @@ public class TenableVulnParser {
         detection.setLastSeen(ScannerParserUtils.parseTimestamp(vuln.path("last_found").asText(null)));
         applyCvss(plugin, detection);
         result.addDetection(detection);
+    }
+
+    /** The plugin's description followed by its solution; the synopsis (a one-line summary) only
+     *  stands in when the plugin carries no description. */
+    private static String describe(JsonNode plugin) {
+        String description = plugin.path("description").asText(null);
+        if (description == null || description.isBlank()) description = plugin.path("synopsis").asText(null);
+        String solution = plugin.path("solution").asText(null);
+        StringBuilder sb = new StringBuilder();
+        if (description != null && !description.isBlank()) sb.append(description.trim());
+        if (solution != null && !solution.isBlank()) {
+            if (sb.length() > 0) sb.append("\n\n");
+            sb.append("Solution: ").append(solution.trim());
+        }
+        return sb.length() == 0 ? null : sb.toString();
     }
 
     /** The same plugin can fire on several ports of one host, each with its own state, so a
